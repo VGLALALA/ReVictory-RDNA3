@@ -11,6 +11,7 @@ mod controls;
 mod i18n;
 mod pagefile;
 mod profile_dialog;
+mod setup;
 mod window;
 
 use std::collections::BTreeMap;
@@ -816,11 +817,47 @@ fn focus_existing_launcher() {
 /// Shows the launcher until it is closed. If another launcher instance is
 /// already open, brings that window to the front and exits.
 pub(crate) fn run() -> Result<()> {
-    let Some(_instance) = acquire_single_instance(SINGLE_INSTANCE_MUTEX) else {
+    let Some(instance) = acquire_single_instance(SINGLE_INSTANCE_MUTEX) else {
         focus_existing_launcher();
         return Ok(());
     };
+    // The very first start (no launcher settings yet): the setup wizard first.
+    let first = home().is_ok_and(|h| !h.join("launcher.txt").exists());
+    if first && !start_from_setup(instance)? {
+        return Ok(());
+    }
     window::run()
+}
+
+/// `ReVictory-RDNA3.exe setup`: the setup wizard, then the launcher if it
+/// was asked for.
+pub(crate) fn run_setup() -> Result<()> {
+    let Some(instance) = acquire_single_instance(SINGLE_INSTANCE_MUTEX) else {
+        focus_existing_launcher();
+        return Ok(());
+    };
+    if start_from_setup(instance)? { window::run() } else { Ok(()) }
+}
+
+/// Runs the setup wizard. Returns whether this program's launcher is to be
+/// shown now; the copy installed elsewhere is started instead (this one's
+/// single-instance hold let go first).
+fn start_from_setup(instance: SingleInstanceGuard) -> Result<bool> {
+    match setup::run() {
+        setup::Outcome::Closed => Ok(false),
+        setup::Outcome::Start(exe) => {
+            let me = std::fs::canonicalize(larp()).ok();
+            if std::fs::canonicalize(&exe).ok() == me {
+                return Ok(true);
+            }
+            drop(instance);
+            Command::new(&exe)
+                .current_dir(exe.parent().unwrap_or(Path::new(".")))
+                .spawn()
+                .with_context(|| format!("{} could not be started", exe.display()))?;
+            Ok(false)
+        }
+    }
 }
 
 #[cfg(test)]
