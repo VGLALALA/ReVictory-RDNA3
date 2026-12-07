@@ -195,7 +195,8 @@ more than tuning these 85.
 - A/B switches: `LARP_SHADER_REPLACE=<folder>` (another compiled set) or `=0` (all off);
   `LARP_NATIVE_SHADERS="<hash> <hash>"` drops chosen replacements back to the translation
   (`shader_replace.rs`, `read`). On an NVIDIA GPU the replacements of `NOT_ON_NVIDIA` are dropped the
-  same way (`191ecaed66eea3b1`: the driver's compile never ends and fills the PC's memory, issue #97);
+  same way (`191ecaed66eea3b1`: the driver's compile never ends and fills the PC's memory, issue #97;
+  the four `CS_ProjDecal*` programs: decals land on the wrong surfaces, car paint striped or green);
   `LARP_SHADER_REPLACE_NVIDIA=all` keeps them. The `shader replaced ... blake3=` line proves which bytes
   were used.
 - Compile: `scripts\shader-replace.ps1 -Source <hlsl dir> -Out <dir> -Only <hash>` (cs_6_6, -O3 -HV 2021

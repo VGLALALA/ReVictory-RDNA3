@@ -250,7 +250,19 @@ const NOT_ON_NVIDIA: &[(&str, &str)] = &[(
     // the usual time.
     "191ecaed66eea3b1",
     "the driver's compile of it does not end and fills the PC's memory (issue #97)",
-)];
+),
+    // The projected-decal programs: with these on an RTX 5080 car paint took
+    // stripes and ribs of other decals, specks, and once a whole car came
+    // out bright green; ground decals (tyre marks) went blocky. With only
+    // these four left out (every other replacement kept) the same run showed
+    // clean paint and the same smooth shadows.
+    ("1f1fbd86759b3da2", DECALS), // CS_ProjDecalReduceClassification_Scalarized
+    ("b96880482a17f632", DECALS), // CS_ProjDecalReduceClassification_Vectorized
+    ("c4183d3cbee28e8e", DECALS), // CS_ProjDecalResolve_Vectorized
+    ("e4a9f58e3acfcf7b", DECALS), // CS_ProjDecalResolve_Scalarized
+];
+
+const DECALS: &str = "projected decals came out on the wrong surfaces: striped or green car paint, blocky tyre marks";
 
 /// `LARP_SHADER_REPLACE_NVIDIA=all`: [`NOT_ON_NVIDIA`] is used on NVIDIA
 /// too, to try them with another driver.
