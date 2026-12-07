@@ -240,6 +240,39 @@ fn switched_off() -> bool {
     std::env::var("LARP_SHADER_REPLACE").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "none"))
 }
 
+/// Replacements left out when the host GPU is NVIDIA's, with what goes
+/// wrong: the translation of the title's program is used instead, as with
+/// `LARP_NATIVE_SHADERS`.
+const NOT_ON_NVIDIA: &[(&str, &str)] = &[(
+    // CS_ShadowRenderTiledCascades: the driver's compile of this pipeline
+    // never ends and its memory grows by about 2 GB a second until the PC's
+    // commit runs out (RTX 5080, issue #97); the translation compiles in
+    // the usual time.
+    "191ecaed66eea3b1",
+    "the driver's compile of it does not end and fills the PC's memory (issue #97)",
+)];
+
+/// `LARP_SHADER_REPLACE_NVIDIA=all`: [`NOT_ON_NVIDIA`] is used on NVIDIA
+/// too, to try them with another driver.
+fn keep_all_on_nvidia() -> bool {
+    std::env::var("LARP_SHADER_REPLACE_NVIDIA").is_ok_and(|v| v.trim().eq_ignore_ascii_case("all"))
+}
+
+/// Whether the GPU the host device is made on is NVIDIA's: DXGI's first
+/// adapter, which `D3D12CreateDevice` takes with no adapter given
+/// (`crate::host`). Asked of DXGI as the folder is read, before the device
+/// is made.
+fn nvidia_host() -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    // SAFETY: read-only DXGI queries.
+    unsafe {
+        CreateDXGIFactory1::<IDXGIFactory1>()
+            .and_then(|factory| factory.EnumAdapters1(0))
+            .and_then(|adapter| adapter.GetDesc1())
+            .is_ok_and(|desc| desc.VendorId == 0x10de)
+    }
+}
+
 /// The usable files, read by [`open`] at the start.
 fn files() -> &'static HashMap<(String, &'static str), File> {
     FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
@@ -273,7 +306,18 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     // Profiles can keep the translated game shaders for replacements that
     // are incompatible with their host descriptor layout.
     let native = std::env::var("LARP_NATIVE_SHADERS").unwrap_or_default();
-    let native: std::collections::HashSet<_> = native.split_ascii_whitespace().collect();
+    let mut native: std::collections::HashSet<_> = native.split_ascii_whitespace().collect();
+    if nvidia_host() && !keep_all_on_nvidia() {
+        for &(hash, what) in NOT_ON_NVIDIA {
+            if native.insert(hash) {
+                tracing::info!(
+                    hash,
+                    "shader replacement left out on an NVIDIA GPU: {what}; the translation is used \
+                     (LARP_SHADER_REPLACE_NVIDIA=all keeps it)"
+                );
+            }
+        }
+    }
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
