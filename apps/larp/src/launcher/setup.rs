@@ -37,6 +37,8 @@ pub(super) enum Outcome {
     Closed,
     /// Start the launcher: this program, or the copy installed elsewhere.
     Start(PathBuf),
+    /// Updated: the new version was put in this program's place and started.
+    Restarted,
 }
 
 /// The text in the chosen language.
@@ -143,6 +145,9 @@ fn today() -> i64 {
 
 /// NVIDIA's driver number (`560.94`) from its Windows version (`32.0.15.6094`).
 fn nvidia_number(version: &str) -> Option<String> {
+    if !version.is_ascii() {
+        return None;
+    }
     let parts: Vec<&str> = version.split('.').collect();
     let tail = format!("{}{}", parts.get(2)?, parts.get(3)?);
     let digits = &tail[tail.len().checked_sub(5)?..];
@@ -402,7 +407,8 @@ fn found_game() -> Option<PathBuf> {
 }
 
 /// Whether a folder is unsuitable for the program: Program Files (writes
-/// there need administrator rights) or the inside of the game's folder.
+/// there need administrator rights), or not a full path. (The game's own
+/// folder is allowed: the program finds the game beside it.)
 fn install_dir_problem(dir: &Path) -> Option<&'static str> {
     let s = dir.to_string_lossy().to_ascii_lowercase();
     if s.contains(r"\program files") {
@@ -612,6 +618,8 @@ enum Page {
     Game,
     Install,
     Finish,
+    /// Updating to the newest release (`super::update`), from the launcher.
+    Update,
 }
 
 impl Page {
@@ -626,6 +634,7 @@ impl Page {
             Page::Game => t("Your game", "选择游戏"),
             Page::Install => t("Install", "安装"),
             Page::Finish => t("Finish", "完成"),
+            Page::Update => t("Update", "更新"),
         }
     }
 }
@@ -642,6 +651,7 @@ enum Act {
     BrowseGame,
     BrowseDir,
     Toggle(usize),
+    Update,
 }
 
 /// The switches: desktop shortcut, Start menu shortcut, GPU, open the guide.
@@ -661,6 +671,82 @@ struct State {
     hot: Option<Act>,
     field_brush: isize,
     edit_font: isize,
+    /// The newest release, once GitHub answered, if it is another than this build.
+    release: Option<super::update::Release>,
+    /// What the update is doing or did, shown on its card.
+    update_note: Option<String>,
+    updating: bool,
+    /// The install runs (on its own thread).
+    installing: bool,
+    /// The update put the new program in place and started it.
+    restarted: bool,
+}
+
+/// Posted when the install (on its own thread) ended ([`INSTALL_DONE`]).
+const WM_INSTALLED: u32 = WM_APP + 8;
+static INSTALL_DONE: Mutex<Option<(Vec<Done>, Option<PathBuf>)>> = Mutex::new(None);
+
+/// Posted when GitHub answered ([`UPDATE_FOUND`]) or the update ended ([`UPDATE_DONE`]).
+const WM_UPDATE: u32 = WM_APP + 7;
+static UPDATE_FOUND: Mutex<Option<super::update::Release>> = Mutex::new(None);
+static UPDATE_DONE: Mutex<Option<Result<PathBuf, String>>> = Mutex::new(None);
+
+/// Looks for a newer release on a thread of its own; the window hears of it.
+fn look_for_update(hwnd: HWND) {
+    let target = hwnd as usize;
+    std::thread::spawn(move || {
+        if let Ok(rel) = super::update::latest(8)
+            && rel.is_other()
+        {
+            *UPDATE_FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(rel);
+            // SAFETY: a message to our window (gone: not delivered).
+            unsafe { PostMessageW(target as HWND, WM_UPDATE, 0, 0) };
+        }
+    });
+}
+
+/// Downloads and puts in place the release found, on a thread of its own.
+fn start_update(hwnd: HWND) {
+    let Some(rel) = with(|s| {
+        if s.updating {
+            return None;
+        }
+        s.updating = true;
+        s.update_note = Some(t("Downloading and checking...", "正在下载并校验...").to_owned());
+        s.release.clone()
+    })
+    .flatten() else {
+        return;
+    };
+    redraw(hwnd);
+    let target = hwnd as usize;
+    std::thread::spawn(move || {
+        let done = super::update::install(&rel);
+        *UPDATE_DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(done);
+        // SAFETY: a message to our window (gone: not delivered).
+        unsafe { PostMessageW(target as HWND, WM_UPDATE, 1, 0) };
+    });
+}
+
+/// The update's card: the versions, what it is doing, and its button.
+fn update_card(c: &Canvas, regions: &mut Vec<([i32; 4], Act)>, hot: Option<Act>, s: &State, y: i32) {
+    let Some(rel) = &s.release else { return };
+    let card = [X0, y, CW, 64];
+    c.round_argb(card, 10, argb(INFO, 0x1c));
+    c.stroke_round_argb(card, 10, 1.0, argb(INFO, 0x70));
+    let head = if i18n::chinese() {
+        format!("有新版本：{}（当前 {}）", rel.tag, super::update::current())
+    } else {
+        format!("{} is available (this is {})", rel.tag, super::update::current())
+    };
+    c.text(&head, [X0 + 18, y + 10, CW - 200, 22], 14, 700, INK, LEFT);
+    let note = s.update_note.clone().unwrap_or_else(|| {
+        t("From GitHub Releases, checked against its SHA-256; saves and settings stay.", "来自 GitHub Releases，按 SHA-256 校验；存档和设置会保留。").to_owned()
+    });
+    c.text(&note, [X0 + 18, y + 34, CW - 200, 20], 12, 400, SUBTEXT, LEFT);
+    if !s.updating {
+        button(c, regions, hot, [X0 + CW - 156, y + 14, 140, 36], t("Update now", "立即更新"), Act::Update, true);
+    }
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -802,6 +888,7 @@ fn draw(c: &Canvas, s: &mut State, hwnd: HWND) {
     // The header.
     let installed = s.installed.is_some();
     let (title, sub) = match s.page {
+        Page::Update => (t("Update ReVictory-RDNA3", "更新 ReVictory-RDNA3"), t("A newer release is out. Updating replaces only the program; saves, settings and caches stay.", "有新版本发布。更新只替换程序本身；存档、设置和缓存都会保留。")),
         Page::Welcome => (t("Set up ReVictory-RDNA3", "安装 ReVictory-RDNA3"), t("About five minutes. Nothing changes on your PC until you press Install.", "大约五分钟。按下“安装”之前不会改动你的电脑。")),
         Page::Check => (t("Your PC", "你的电脑"), t("What matters for this game. Fix what is marked CHECK before the first start.", "与本游戏有关的项目。首次启动前请处理标为“建议”的项目。")),
         Page::Game => (t("Your copy of the game", "你的游戏"), t("Nothing of the game comes with this program: point it at your own copy.", "本程序不含任何游戏内容：请指向你自己的游戏副本。")),
@@ -825,6 +912,13 @@ fn draw(c: &Canvas, s: &mut State, hwnd: HWND) {
             ];
             for (i, (head, body)) in items.iter().enumerate() {
                 numbered_card(c, top + i as i32 * 66, 56, i + 1, head, body);
+            }
+            update_card(c, &mut regions, hot, s, top + 5 * 66 + 8);
+        }
+        Page::Update => {
+            update_card(c, &mut regions, hot, s, top);
+            if s.release.is_none() {
+                c.text(t("This is the newest release.", "这已经是最新版本。"), [X0, top, CW, 24], 14, 500, SUBTEXT, LEFT);
             }
         }
         Page::Check => {
@@ -888,6 +982,9 @@ fn draw(c: &Canvas, s: &mut State, hwnd: HWND) {
                 WRAP,
             );
         }
+        Page::Install if !installed && s.installing => {
+            c.text(t("Installing: copying the program and writing its folders...", "正在安装：复制程序并写出它的文件夹..."), [X0, top + 20, CW, 24], 14, 600, ACCENT, LEFT);
+        }
         Page::Install if !installed => {
             path_field(c, &mut regions, hot, t("INSTALL FOLDER", "安装文件夹"), Act::BrowseDir);
             let opts: [(&str, &str); 3] = [
@@ -926,10 +1023,13 @@ fn draw(c: &Canvas, s: &mut State, hwnd: HWND) {
     let next_label = match s.page {
         Page::Install if !installed => t("Install", "安装"),
         Page::Finish => t("Start ReVictory", "启动 ReVictory"),
+        Page::Update => t("Update now", "立即更新"),
         _ => t("Next", "下一步"),
     };
-    button(c, &mut regions, hot, [W - 36 - 168, BAR + 18, 168, 38], next_label, Act::Next, true);
-    if !matches!(s.page, Page::Welcome | Page::Finish) && !(s.page == Page::Install && installed) {
+    if !(s.page == Page::Update && (s.updating || s.release.is_none())) && !s.installing {
+        button(c, &mut regions, hot, [W - 36 - 168, BAR + 18, 168, 38], next_label, if s.page == Page::Update { Act::Update } else { Act::Next }, true);
+    }
+    if !matches!(s.page, Page::Welcome | Page::Finish | Page::Update) && !(s.page == Page::Install && installed) {
         button(c, &mut regions, hot, [W - 36 - 168 - 12 - 110, BAR + 18, 110, 38], t("Back", "上一步"), Act::Back, false);
     }
     let mut x = X0;
@@ -937,7 +1037,7 @@ fn draw(c: &Canvas, s: &mut State, hwnd: HWND) {
         button(c, &mut regions, hot, [x, BAR + 18, 130, 38], t("Check again", "重新检查"), Act::Recheck, false);
         x += 142;
     }
-    let cancel = if s.page == Page::Finish || installed { t("Close", "关闭") } else { t("Cancel", "取消") };
+    let cancel = if s.page == Page::Update { t("Later", "以后再说") } else if s.page == Page::Finish || installed { t("Close", "关闭") } else { t("Cancel", "取消") };
     button(c, &mut regions, hot, [x, BAR + 18, 100, 38], cancel, Act::Cancel, false);
     s.regions = regions;
 }
@@ -1075,6 +1175,7 @@ fn act(hwnd: HWND, a: Act) {
                 other => other,
             },
         ),
+        Act::Update => start_update(hwnd),
         Act::Next => match page {
             Page::Welcome => {
                 let found = checks();
@@ -1106,15 +1207,19 @@ fn act(hwnd: HWND, a: Act) {
                     start_menu: options[OPT_STARTMENU],
                     gpu_pref: options[OPT_GPU],
                 };
-                // SAFETY: the wait cursor while copying.
-                unsafe { SetCursor(LoadCursorW(null_mut(), IDC_WAIT)) };
-                let (report, installed) = install(&plan);
-                with(|s| {
-                    s.report = report;
-                    s.installed = installed;
+                if with(|s| std::mem::replace(&mut s.installing, true)).unwrap_or(true) {
+                    return;
+                }
+                redraw(hwnd);
+                let target = hwnd as usize;
+                std::thread::spawn(move || {
+                    let done = install(&plan);
+                    *INSTALL_DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(done);
+                    // SAFETY: a message to our window (gone: not delivered).
+                    unsafe { PostMessageW(target as HWND, WM_INSTALLED, 0, 0) };
                 });
-                go(hwnd, Page::Install);
             }
+            Page::Update => start_update(hwnd),
             Page::Finish => {
                 let (installed, guide) = with(|s| (s.installed.clone(), s.options[OPT_GUIDE])).unwrap_or((None, false));
                 if guide && let Some(exe) = &installed {
@@ -1219,6 +1324,52 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT 
             }
             with(|s| s.field_brush).unwrap_or(0) as LRESULT
         }
+        WM_INSTALLED => {
+            if let Some((report, installed)) = INSTALL_DONE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                with(|s| {
+                    s.report = report;
+                    s.installed = installed;
+                    s.installing = false;
+                });
+                go(hwnd, Page::Install);
+            }
+            0
+        }
+        WM_UPDATE if w == 0 => {
+            let found = UPDATE_FOUND.lock().unwrap_or_else(|e| e.into_inner()).take();
+            with(|s| s.release = found);
+            redraw(hwnd);
+            0
+        }
+        WM_UPDATE => {
+            let done = UPDATE_DONE.lock().unwrap_or_else(|e| e.into_inner()).take();
+            match done {
+                Some(Ok(exe)) => {
+                    // The new program, started where this one was; this one ends.
+                    let started = std::process::Command::new(&exe)
+                        .current_dir(exe.parent().unwrap_or(Path::new(".")))
+                        .spawn()
+                        .is_ok();
+                    with(|s| {
+                        s.updating = false;
+                        s.update_note = Some(if started { t("Updated. Starting the new version...", "已更新，正在启动新版本...") } else { t("Updated. Start ReVictory again.", "已更新，请重新启动 ReVictory。") }.to_owned());
+                        s.outcome = None;
+                        s.restarted = true;
+                    });
+                    // SAFETY: our window.
+                    unsafe { DestroyWindow(hwnd) };
+                }
+                Some(Err(why)) => {
+                    with(|s| {
+                        s.updating = false;
+                        s.update_note = Some(format!("{} {why}", t("Not updated:", "未更新：")));
+                    });
+                    redraw(hwnd);
+                }
+                None => {}
+            }
+            0
+        }
         WM_DESTROY => {
             // SAFETY: ends this thread's message loop.
             unsafe { PostQuitMessage(0) };
@@ -1231,6 +1382,16 @@ extern "system" fn proc_(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT 
 
 /// Runs the wizard to its end, on this thread.
 pub(super) fn run() -> Outcome {
+    run_at(Page::Welcome, None)
+}
+
+/// The update page for `release` (the launcher found it). Returns whether
+/// the new version was put in place and started (this program then ends).
+pub(super) fn run_update(release: super::update::Release) -> bool {
+    matches!(run_at(Page::Update, Some(release)), Outcome::Restarted)
+}
+
+fn run_at(first: Page, release: Option<super::update::Release>) -> Outcome {
     if !super::window::start_drawing() {
         return Outcome::Closed;
     }
@@ -1275,6 +1436,11 @@ pub(super) fn run() -> Outcome {
             hot: None,
             field_brush: field_brush as isize,
             edit_font: edit_font as isize,
+            release: None,
+            update_note: None,
+            updating: false,
+            installing: false,
+            restarted: false,
         });
         let edit_class = wide("EDIT");
         for id in [ID_GAME_EDIT, ID_DIR_EDIT] {
@@ -1289,7 +1455,14 @@ pub(super) fn run() -> Outcome {
         let ours = here.file_name().is_some_and(|f| f.to_string_lossy().to_ascii_lowercase().contains("revictory"));
         let dir = if ours && install_dir_problem(&here).is_none() { here } else { default_install_dir() };
         set_edit(hwnd, ID_DIR_EDIT, &dir.to_string_lossy());
-        place_edits(hwnd, Page::Welcome, false);
+        with(|s| {
+            s.page = first;
+            s.release = release.clone();
+        });
+        if release.is_none() {
+            look_for_update(hwnd);
+        }
+        place_edits(hwnd, first, false);
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
         let mut msg: MSG = std::mem::zeroed();
@@ -1308,7 +1481,11 @@ pub(super) fn run() -> Outcome {
             DeleteObject(s.edit_font as _);
         }
         UnregisterClassW(class.as_ptr(), instance);
-        state.and_then(|s| s.outcome).unwrap_or(Outcome::Closed)
+        match state {
+            Some(s) if s.restarted => Outcome::Restarted,
+            Some(s) => s.outcome.unwrap_or(Outcome::Closed),
+            None => Outcome::Closed,
+        }
     }
 }
 

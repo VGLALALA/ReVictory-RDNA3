@@ -160,7 +160,7 @@
 
 1. **检查电脑**：Windows、显卡和驱动（版本和日期）、内存、虚拟内存、处理器、磁盘。虚拟内存有**修复**按钮，并提供驱动下载页和 AMD 软件的链接。
 2. **找到游戏**：你自己副本里的 `game_scarlett_master.exe`。
-3. **安装**到单独的文件夹（默认 `C:GamesReVictory-RDNA3`）。它会创建桌面和开始菜单快捷方式，为它设置高性能显卡，并让启动器指向游戏。
+3. **安装**到单独的文件夹（默认 `C:\Games\ReVictory-RDNA3`）。它会创建桌面和开始菜单快捷方式，为它设置高性能显卡，并让启动器指向游戏。
 4. **写出完整教程**：硬件、AMD 软件和 Windows 设置、第一次启动、推荐设置、故障排除。仓库里的 [apps/larp/assets/guide.html](apps/larp/assets/guide.html) 是同一份教程。
 
 随时可以用 `ReVictory-RDNA3.exe setup` 再次运行向导。下面是手动安装的同样步骤。

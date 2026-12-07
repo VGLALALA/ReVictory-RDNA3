@@ -12,6 +12,7 @@ mod i18n;
 mod pagefile;
 mod profile_dialog;
 mod setup;
+mod update;
 mod window;
 
 use std::collections::BTreeMap;
@@ -821,12 +822,39 @@ pub(crate) fn run() -> Result<()> {
         focus_existing_launcher();
         return Ok(());
     };
+    // What an update replaced, if one did at the last start.
+    update::clean_up();
     // The very first start (no launcher settings yet): the setup wizard first.
-    let first = home().is_ok_and(|h| !h.join("launcher.txt").exists());
-    if first && !start_from_setup(instance)? {
+    if first_start(home().ok().as_deref()) {
+        return if start_from_setup(instance)? { window::run() } else { Ok(()) };
+    }
+    // A release build: a newer release offered (a build of the source is not asked).
+    if update::current() != "dev"
+        && let Ok(release) = update::latest(4)
+        && release.is_other()
+        && ask_update(&release)
+        && setup::run_update(release)
+    {
         return Ok(());
     }
     window::run()
+}
+
+/// Whether this is the very first start: no launcher settings yet in `home`.
+fn first_start(home: Option<&Path>) -> bool {
+    home.is_some_and(|h| !h.join("launcher.txt").exists())
+}
+
+/// Asks whether to update to `release` now.
+fn ask_update(release: &update::Release) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONINFORMATION, MB_YESNO, MessageBoxW};
+    let text = if i18n::chinese() {
+        format!("ReVictory {} 已发布（当前 {}）。\n\n现在更新吗？只替换程序本身，存档和设置都会保留。", release.tag, update::current())
+    } else {
+        format!("ReVictory {} is out (this is {}).\n\nUpdate now? Only the program is replaced; saves and settings stay.", release.tag, update::current())
+    };
+    // SAFETY: NUL-terminated strings; no owner window yet.
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(&text).as_ptr(), wide("ReVictory-RDNA3").as_ptr(), MB_YESNO | MB_ICONINFORMATION) == IDYES }
 }
 
 /// `ReVictory-RDNA3.exe setup`: the setup wizard, then the launcher if it
@@ -844,7 +872,10 @@ pub(crate) fn run_setup() -> Result<()> {
 /// single-instance hold let go first).
 fn start_from_setup(instance: SingleInstanceGuard) -> Result<bool> {
     match setup::run() {
-        setup::Outcome::Closed => Ok(false),
+        // Closed without installing: the launcher, as before the wizard (the
+        // program where it is; its settings are kept when it is closed).
+        setup::Outcome::Closed => Ok(true),
+        setup::Outcome::Restarted => Ok(false),
         setup::Outcome::Start(exe) => {
             let me = std::fs::canonicalize(larp()).ok();
             if std::fs::canonicalize(&exe).ok() == me {
@@ -863,6 +894,17 @@ fn start_from_setup(instance: SingleInstanceGuard) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wizard_only_at_the_very_first_start() {
+        let dir = std::env::temp_dir().join(format!("rv-first-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(first_start(Some(&dir)));
+        std::fs::write(dir.join("launcher.txt"), "exe=x\n").unwrap();
+        assert!(!first_start(Some(&dir)));
+        assert!(!first_start(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_own_fidelityfx_folder_only_with_fsr_4() {

@@ -158,7 +158,7 @@ and 中文) does the rest:
    processor, disk. It has a **Fix** button for the page file, and links to the driver page and
    AMD Software.
 2. **Finds your game**: `game_scarlett_master.exe` of your own copy.
-3. **Installs** to a folder of its own (default `C:GamesReVictory-RDNA3`). It adds desktop and
+3. **Installs** to a folder of its own (default `C:\Games\ReVictory-RDNA3`). It adds desktop and
    Start-menu shortcuts, sets the high-performance graphics card for it, and points the launcher
    at the game.
 4. **Writes the full guide** beside it: hardware, AMD Software and Windows settings, the first
