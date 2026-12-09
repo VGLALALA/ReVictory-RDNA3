@@ -27,8 +27,15 @@ name: Claude PR review and merge
 #   - a pull request's text and code are untrusted and could try to talk
 #     Claude into approving. The merge job therefore has rules of its own that
 #     no label can override: allowed authors, no changes to workflows, build
-#     scripts, dependencies, scripts or binaries, green lint
-#     checks, and the exact commit Claude reviewed.
+#     scripts, dependencies, scripts or binaries, green lint checks, the
+#     exact commit Claude reviewed, and no merge commit whose conflicts
+#     Claude resolved (claude-resolve.yml marks those `Resolved-by: Claude`).
+#   - on `pull_request` the rules run from the pull request's own copy of
+#     this file, so a branch of this repository could change them. What
+#     holds anyway: only people who may push branches can do that, and the
+#     built-in token cannot merge a pull request that changes
+#     .github/workflows. Protect .github/ with branch protection or
+#     CODEOWNERS for more.
 
 on:
   pull_request:
@@ -41,7 +48,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: claude-pr-${{ github.event.pull_request.number || github.event.workflow_run.head_branch }}
+  # A fork's branch is often called main or patch-1: keyed by its repository
+  # too, so unrelated reviews never cancel each other.
+  group: claude-pr-${{ github.event.pull_request.number || format('run-{0}-{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch) }}
   cancel-in-progress: true
 
 jobs:
@@ -85,7 +94,7 @@ jobs:
           else
             [[ "$RUN_EVENT" == "pull_request" ]] || skip "Lint ran for $RUN_EVENT"
             [[ "$RUN_REPO" != "$GITHUB_REPOSITORY" ]] || skip "not a fork (reviewed on pull_request)"
-            found=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$RUN_OWNER:$RUN_BRANCH" \
+            found=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f "head=$RUN_OWNER:$RUN_BRANCH" \
               --jq '[.[] | select(.head.sha == env.RUN_SHA)] | first // empty | [.number, .head.sha, .base.sha, .user.login, .draft] | @tsv')
             [[ -n "$found" ]] || skip "no open pull request at $RUN_SHA (a newer push has its own Lint run)"
             IFS=$'\t' read -r number sha base author draft <<< "$found"
@@ -215,6 +224,10 @@ jobs:
 
           head=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
           [[ "$head" == "$HEAD_SHA" ]] || no "new commits arrived after the review"
+
+          # Code Claude wrote to resolve conflicts gets a person's look.
+          last=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA" --jq .commit.message)
+          [[ "$last" != *"Resolved-by: Claude"* ]] || no "Claude resolved the last merge's conflicts: a person merges it"
 
           files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[] | "\(.changes)\t\(.filename)"')
           risky=$(echo "$files" | cut -f2 | grep -E -i \
