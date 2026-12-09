@@ -926,8 +926,10 @@ mod tests {
     /// A cookie is good for its epoch and the next, then no more.
     #[test]
     fn cookies_expire() {
-        let now = Instant::now();
         let mut hub = Hub::relay();
+        // Late in epoch 0, so that `fine` below is in epoch 1 and uses the
+        // previous-epoch path, and `stale` in epoch 2 is refused.
+        let now = hub.born + COOKIE_EPOCH - Duration::from_secs(1);
         let code = create(&mut hub, now, 1, true);
         let join = ToHub::Join {
             code,
@@ -940,15 +942,60 @@ mod tests {
         else {
             panic!()
         };
-        let stale = now + 3 * COOKIE_EPOCH;
+        assert_eq!(hub.epoch(now), 0);
+        let stale = now + 2 * COOKIE_EPOCH;
+        assert_eq!(hub.epoch(stale), 2);
         let out = hub.handle(stale, addr(2), &join.clone().with_cookie(cookie).encode());
         assert!(
             matches!(out.as_slice(), [(_, ToMember::Challenge { .. })]),
             "{out:?}"
         );
         let fine = now + COOKIE_EPOCH;
+        assert_eq!(hub.epoch(fine), 1);
         let out = hub.handle(fine, addr(2), &join.with_cookie(cookie).encode());
         assert!(matches!(out[0].1, ToMember::Welcome { .. }), "{out:?}");
+    }
+
+    /// A Create from a forged source address (no cookie, or another
+    /// address's) makes no room, so forged Creates from many addresses can
+    /// neither fill the relay nor get around MAX_ROOMS_PER_IP.
+    #[test]
+    fn a_forged_create_makes_no_room() {
+        let now = Instant::now();
+        let mut hub = Hub::relay();
+        let create = ToHub::Create {
+            name: "x".into(),
+            lobby: "y".into(),
+            public: true,
+            max: 4,
+            build: [7; 8],
+            cookie: [0; 8],
+        };
+        for port in 0..(MAX_ROOMS_PER_IP as u16 + 5) {
+            let out = hub.handle(now, from_ip(9, port), &create.encode());
+            assert!(
+                matches!(out.as_slice(), [(_, ToMember::Challenge { .. })]),
+                "{out:?}"
+            );
+        }
+        let ToMember::Challenge { cookie } = hub
+            .handle(now, from_ip(8, 1), &create.encode())
+            .swap_remove(0)
+            .1
+        else {
+            panic!()
+        };
+        let out = hub.handle(
+            now,
+            from_ip(9, 1),
+            &create.clone().with_cookie(cookie).encode(),
+        );
+        assert!(
+            matches!(out.as_slice(), [(_, ToMember::Challenge { .. })]),
+            "{out:?}"
+        );
+        assert!(hub.rooms.is_empty());
+        assert!(hub.seen.values().all(|s| s.room.is_none()));
     }
 
     /// Making space never forgets a member, and finds a roomless address
