@@ -58,6 +58,8 @@ None of them is covered by the repository's licence.
   download (2026-12-02).
 * `apps/victory/assets/background.jpg` and `logo.png`: the launcher's
   artwork, from upstream ReVIctory.
+* `apps/larp/assets/guide.html`: the setup guide page, written by us (#115);
+  an `.html` file, which the allowlist does not take otherwise (2026-12-09).
 
 `victory.exe` embeds the `bin/` files, so a release download carries them
 too, with the same notices.
