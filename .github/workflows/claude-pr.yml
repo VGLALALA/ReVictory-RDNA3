@@ -126,7 +126,8 @@ jobs:
   merge:
     name: Merge when every rule holds
     needs: review
-    if: vars.CLAUDE_AUTOMERGE == 'true'
+    # Pull requests from forks are reviewed only, never merged automatically.
+    if: vars.CLAUDE_AUTOMERGE == 'true' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
