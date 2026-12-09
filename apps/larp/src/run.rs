@@ -24,6 +24,10 @@ pub fn run(
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = larp_loader::prepare(&original)?;
     let original_hash = prepared.original_hash.clone();
+    // Co-op: only players on the same game build share a lobby.
+    let mut coop_build = [0u8; 8];
+    coop_build.copy_from_slice(&prepared.original_hash.as_bytes()[..8]);
+    larp_gpu::rv::coop::set_build(&coop_build);
     let hash = prepared.original_hash.to_hex();
     let build = larp_game::identify(&hash);
     match build {
